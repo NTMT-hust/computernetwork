@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DASH streaming demo</title>
+  <script src="https://cdn.dashjs.org/v4.7.4/dash.all.min.js"></script>
+  <style>
+    body{margin:2rem auto;max-width:960px;padding:0 1rem;background:#f5f7f5;color:#17231e;font:16px system-ui,sans-serif}
+    h1{margin-bottom:.25rem}p{color:#5f7066}.controls{display:flex;align-items:center;gap:1rem;flex-wrap:wrap;margin:1.25rem 0}
+    label{display:flex;align-items:center;gap:.5rem}select,button,a{border:1px solid #ccd8d0;border-radius:6px;background:white;color:#17231e;padding:.65rem .85rem;font:inherit}
+    button,a{cursor:pointer;text-decoration:none}button:disabled{opacity:.5;cursor:not-allowed}video{display:block;width:100%;max-height:65vh;background:#101714;border-radius:8px}
+    #status{min-height:1.5em;color:#3d7859}
+  </style>
+</head>
+<body>
+  <h1>MPEG-DASH experiment</h1>
+  <p>Play the video, run <code>./bw_schedule.sh</code> in a second terminal, and download both logs when the schedule finishes.</p>
+  <div class="controls">
+    <label for="strategy">ABR strategy
+      <select id="strategy">
+        <option value="abrDynamic">Dynamic</option>
+        <option value="abrThroughput">Throughput</option>
+        <option value="abrBola">BOLA</option>
+      </select>
+    </label>
+    <button id="downloadPlayer" disabled>Download player log</button>
+    <a href="bw_log.csv" download>Download bandwidth log</a>
+  </div>
+  <video id="video" controls autoplay muted playsinline></video>
+  <p id="status">Loading DASH manifest…</p>
+  <script>
+    const video=document.getElementById('video');
+    const strategy=document.getElementById('strategy');
+    const status=document.getElementById('status');
+    const download=document.getElementById('downloadPlayer');
+    const player=dashjs.MediaPlayer().create();
+    const rows=[['t','bitrate_kbps','throughput_kbps','buffer_s','event']];
+
+    player.updateSettings({streaming:{abr:{ABRStrategy:strategy.value}}});
+    strategy.addEventListener('change',()=>player.updateSettings({streaming:{abr:{ABRStrategy:strategy.value}}}));
+    player.initialize(video,'video/manifest.mpd',true);
+
+    function log(event=''){
+      const row=[(Date.now()/1000).toFixed(2),'','','',event];
+      try{const list=player.getBitrateInfoListFor('video')||[],quality=player.getQualityFor('video'),info=list[quality];if(info&&Number.isFinite(Number(info.bitrate)))row[1]=(Number(info.bitrate)/1000).toFixed(0)}catch{}
+      try{const value=Number(player.getAverageThroughput('video'));if(Number.isFinite(value))row[2]=value.toFixed(0)}catch{}
+      try{const value=Number(player.getBufferLength('video'));if(Number.isFinite(value))row[3]=value.toFixed(2)}catch{}
+      rows.push(row);
+      download.disabled=rows.length<2;
+      status.textContent=`Logging ${strategy.options[strategy.selectedIndex].text}: ${rows.length-1} samples`;
+    }
+
+    setInterval(()=>log(),1000);
+    player.on(dashjs.MediaPlayer.events.BUFFER_EMPTY,()=>log('stall'));
+    player.on(dashjs.MediaPlayer.events.QUALITY_CHANGE_RENDERED,event=>{if(event.mediaType==='video')log('switch')});
+    video.addEventListener('ended',()=>{log('ended');status.textContent=`Playback ended; ${rows.length-1} player samples ready.`});
+    download.addEventListener('click',()=>{
+      const csv=rows.map(row=>row.map(value=>{const text=String(value??'');return /[",\n]/.test(text)?`"${text.replaceAll('"','""')}"`:text}).join(',')).join('\n')+'\n';
+      const url=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
+      const link=document.createElement('a');link.href=url;link.download='player_log.csv';link.click();
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
+    });
+  </script>
+</body>
+</html>

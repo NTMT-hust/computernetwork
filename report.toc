@@ -1,0 +1,18 @@
+\contentsline {section}{\numberline {1}Introduction}{2}{section.1}%
+\contentsline {section}{\numberline {2}Theoretical Background and System Methodology}{3}{section.2}%
+\contentsline {subsection}{\numberline {2.1}The Adaptive Streaming Problem and QoE Objectives}{3}{subsection.2.1}%
+\contentsline {subsection}{\numberline {2.2}Multi-Bitrate Encoding and MPEG-DASH Packaging}{3}{subsection.2.2}%
+\contentsline {subsection}{\numberline {2.3}HTTP Origin Delivery and Client-Side ABR Algorithms}{4}{subsection.2.3}%
+\contentsline {subsection}{\numberline {2.4}Controlled Network Emulation and Post-Processing}{5}{subsection.2.4}%
+\contentsline {subsection}{\numberline {2.5}CDN-Style Edge Caching Architecture}{6}{subsection.2.5}%
+\contentsline {section}{\numberline {3}Experimental Results}{6}{section.3}%
+\contentsline {subsection}{\numberline {3.1}Overview of Quantitative ABR Performance}{6}{subsection.3.1}%
+\contentsline {subsection}{\numberline {3.2}Buffer-Based Adaptation (\texttt {abrBola})}{7}{subsection.3.2}%
+\contentsline {subsection}{\numberline {3.3}Throughput-Based Adaptation (\texttt {abrThroughput})}{8}{subsection.3.3}%
+\contentsline {subsection}{\numberline {3.4}Hybrid Adaptation (\texttt {abrDynamic})}{9}{subsection.3.4}%
+\contentsline {subsection}{\numberline {3.5}CDN Caching Proxy Evaluation}{10}{subsection.3.5}%
+\contentsline {section}{\numberline {4}Discussion}{10}{section.4}%
+\contentsline {subsection}{\numberline {4.1}Algorithmic Trade-offs Across Network Regimes}{10}{subsection.4.1}%
+\contentsline {subsection}{\numberline {4.2}Role of CDNs in Real-World DASH Deployments}{11}{subsection.4.2}%
+\contentsline {subsection}{\numberline {4.3}Experimental Limitations}{12}{subsection.4.3}%
+\contentsline {section}{\numberline {5}Conclusion}{12}{section.5}%

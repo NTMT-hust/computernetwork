@@ -1,0 +1,275 @@
+\documentclass[12pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{setspace}
+\usepackage{hyperref}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=black,
+  citecolor=black,
+  urlcolor=blue
+}
+
+\onehalfspacing
+\setlength{\parskip}{0.45em}
+\renewcommand{\arraystretch}{1.2}
+
+% ====== FILL IN YOUR DETAILS HERE ======
+\newcommand{\schoolname}{Hanoi University of Science and Technology}
+\newcommand{\schoollogo}{logo.png}        % path to logo file (put it next to this .tex)
+\newcommand{\coursename}{Computer Networks}
+\newcommand{\reporttitle}{Adaptive Video Streaming with MPEG-DASH}
+\newcommand{\groupnumber}{7}
+\newcommand{\memberone}{Nguyen Tran Minh Tri}
+\newcommand{\memberoneid}{202400116}
+\newcommand{\membertwo}{Nguyen Quy Duong}
+\newcommand{\membertwoid}{[Student 2 ID]}
+\newcommand{\supervisor}{Tran Hoang Hai \& Dinh Thi Ha Ly}
+% ========================================
+
+% Draws the logo if the file exists, otherwise an empty placeholder box
+\IfFileExists{\schoollogo}{%
+  \newcommand{\logobox}{\includegraphics[height=3.5cm]{\schoollogo}}%
+}{%
+  \newcommand{\logobox}{\fbox{\parbox[c][3.5cm][c]{3.5cm}{\centering [School Logo]}}}%
+}
+
+\begin{document}
+
+% ---------- Title page ----------
+\begin{titlepage}
+  \centering
+  \vspace*{1cm}
+  {\logobox\par}
+  \vspace{0.8cm}
+  {\Large\bfseries \schoolname\par}
+  \vspace{0.3cm}
+  {\large \coursename\par}
+  \vfill
+  {\Huge\bfseries \reporttitle\par}
+  \vfill
+  {\Large\bfseries Group \groupnumber\par}
+  \vspace{0.5cm}
+  \begin{tabular}{ll}
+    \textbf{Name} & \textbf{Student ID} \\
+    \hline
+    \memberone & \memberoneid \\
+    \membertwo & \membertwoid \\
+  \end{tabular}
+  \vspace{0.5cm}
+
+  \textbf{Supervisor:} \supervisor
+  \vfill
+  {\large \today\par}
+\end{titlepage}
+
+\tableofcontents
+\newpage
+
+\section{Introduction}
+Video streaming accounts for the majority of modern Internet traffic, yet delivering high-quality video reliably over best-effort IP networks remains challenging~\cite{kurose}. Viewers access streams across heterogeneous links---such as shared home Wi-Fi, cellular connections, and congested broadband links---whose available throughput fluctuates unpredictably over time. At the same time, users expect low startup latency, uninterrupted playback free of freezing, and the sharpest visual quality their connection can support. Traditional progressive download of a single fixed-bitrate video file cannot satisfy all of these requirements simultaneously: an encoding bitrate that is too high causes frequent playback stalls whenever network capacity dips, whereas an overly conservative bitrate wastes available bandwidth and degrades visual quality on fast connections.
+
+Dynamic Adaptive Streaming over HTTP (DASH), standardized as MPEG-DASH (ISO/IEC 23009-1)~\cite{dash}, resolves this tension by shifting adaptation logic to the client. On the server side, a source video is encoded at multiple bitrates and resolutions, and each encoded stream is partitioned into short, time-aligned media segments of a few seconds each. A manifest file called the Media Presentation Description (MPD) advertises the available representations and describes how to fetch their segments. During playback, the client downloads the MPD first and then requests media segments sequentially over standard HTTP. After each download, an Adaptive Bitrate (ABR) algorithm inside the player evaluates recent throughput measurements and current playback buffer occupancy to choose the most suitable quality level for the next segment. Because every request uses ordinary HTTP, MPEG-DASH traverses firewalls seamlessly and integrates naturally with standard web servers and Content Delivery Networks (CDNs), which cache popular segments close to end users to reduce origin load and network latency~\cite{kurose}.
+
+In this project, we design and evaluate a complete local MPEG-DASH streaming testbed on Linux. Using FFmpeg~\cite{ffmpeg}, \texttt{nginx}, the \texttt{dash.js} reference player~\cite{dashjs}, and Linux Traffic Control (\texttt{tc}), we subject three representative client-side ABR algorithms---throughput-based (\texttt{abrThroughput}), buffer-based (\texttt{abrBola})~\cite{bola}, and hybrid (\texttt{abrDynamic})---to a repeatable 200-second bandwidth schedule that emulates high capacity, moderate congestion, severe bottlenecking, and two-stage recovery. We also deploy a secondary \texttt{nginx} reverse proxy to demonstrate how CDN edge caching offloads repeated segment requests from the origin server. The remainder of this report presents the theoretical background and system methodology (Section~2), analyzes the time-series trajectories and CDN caching measurements (Section~3), discusses the underlying algorithmic trade-offs and experimental limitations (Section~4), and concludes with key findings (Section~5).
+
+\section{Theoretical Background and System Methodology}
+
+\subsection{The Adaptive Streaming Problem and QoE Objectives}
+Continuous video playback requires media data to arrive at the client at least as fast as it is consumed by the decoder on average. To tolerate short-term bandwidth fluctuations, the player maintains a client-side playback buffer measured in seconds of decoded video. Whenever the player requests a segment whose encoding bitrate exceeds the current network throughput, the segment takes longer to download than its playback duration, causing the buffer to drain. If congestion persists until the buffer reaches zero, playback halts in a rebuffering stall until sufficient data arrives. Conversely, if the player selects a bitrate well below the link capacity, the buffer fills quickly and playback remains smooth, but the viewer experiences sub-optimal picture resolution.
+
+Designing an effective ABR controller therefore involves balancing three competing Quality of Experience (QoE) dimensions:
+\begin{enumerate}
+  \item \textbf{Maximizing visual quality}, reflected by a higher average selected video bitrate;
+  \item \textbf{Minimizing rebuffering stalls}, maintained by preserving a safe positive playback buffer cushion; and
+  \item \textbf{Maintaining temporal stability}, avoiding rapid, distracting oscillations between high and low resolutions.
+\end{enumerate}
+Because real network capacity shifts continuously due to wireless fading, cross-traffic bursts, and routing congestion, the ABR controller must re-evaluate this balance at every segment boundary.
+
+\subsection{Multi-Bitrate Encoding and MPEG-DASH Packaging}
+To give the player a meaningful range of quality choices, a source video exceeding five minutes in length is transcoded with FFmpeg~\cite{ffmpeg} into one 128~kbit/s AAC audio stream and four H.264 (\texttt{libx264}) video representations spanning standard web streaming resolutions: 300~kbit/s ($426\times240$), 800~kbit/s ($640\times360$), 1,500~kbit/s ($1280\times720$), and 3,000~kbit/s ($1920\times1080$). Together, these four representations form the bitrate ladder.
+
+A critical requirement of segmented adaptive streaming is that the player must be able to switch from one representation to another cleanly without decoding artifacts. In FFmpeg, this is achieved by setting a 4-second segment duration (\texttt{-seg\_duration 4}), forcing an instantaneous decoder refresh (IDR) keyframe every 4 seconds (\texttt{-force\_key\_frames "expr:gte(t,n\_forced*4)"}), and disabling automatic scene-cut keyframes (\texttt{-sc\_threshold 0}). Because every 4-second \texttt{.m4s} chunk across all four representations starts with a time-aligned keyframe, each segment boundary acts as an independent Stream Access Point.
+
+Alongside the initialization and media segments, FFmpeg generates the XML manifest (\texttt{manifest.mpd}), which organizes the presentation hierarchically. A top-level \texttt{<Period>} element defines the timeline of the video; within it, separate \texttt{<AdaptationSet>} blocks group interchangeable video representations and audio tracks. Each \texttt{<Representation>} tag declares its \texttt{bandwidth}, \texttt{width}, \texttt{height}, and codec parameters, while nested \texttt{<SegmentTemplate>} and \texttt{<SegmentTimeline>} elements specify the URL naming pattern and exact timestamps used by the client to fetch sequential chunks.
+
+\subsection{HTTP Origin Delivery and Client-Side ABR Algorithms}
+The encoded segments and MPD manifest are hosted on an \texttt{nginx} HTTP origin server listening on port~8080. Proper MIME type mappings---\texttt{application/dash+xml} for \texttt{.mpd} files and \texttt{video/mp4} for \texttt{.m4s} and \texttt{.mp4} files---ensure that web browsers hand the manifest off to the JavaScript player rather than prompting a file download. An \texttt{Access-Control-Allow-Origin: *} response header enables cross-origin XHR/Fetch requests from browser players, and per-request logging to \texttt{/var/log/nginx/dash\_access.log} provides an exact record of origin server traffic.
+
+On the client side, a lightweight HTML5 page (\texttt{index.html}) loads \texttt{dash.js} (v4.7.4)~\cite{dashjs} and attaches it to a \texttt{<video>} element. Before playback begins, the player's \texttt{ABRStrategy} setting is configured to evaluate one of three core adaptation methods, summarized in Table~\ref{tab:abr-methods}.
+
+\begin{table}[H]
+  \centering
+  \caption{Summary of the three client-side ABR strategies evaluated in \texttt{dash.js}.}
+  \label{tab:abr-methods}
+  \vspace{0.3em}
+  {\small
+  \begin{tabular}{@{}llp{3.9cm}p{4.1cm}@{}}
+    \hline
+    \textbf{Strategy} & \textbf{Primary Signal} & \textbf{Key Strength} & \textbf{Main Limitation} \\
+    \hline
+    \texttt{abrThroughput} & Measured throughput & Rapid response to capacity shifts & Sensitive to noisy throughput estimates \\
+    \texttt{abrBola}       & Buffer occupancy    & Protects buffer; smooth quality   & Conservative during sudden changes \\
+    \texttt{abrDynamic}    & Throughput + buffer & Fast startup and agile recovery   & Mode-switching sensitivity near threshold \\
+    \hline
+  \end{tabular}
+  }
+\end{table}
+
+As outlined in Table~\ref{tab:abr-methods}, \texttt{abrThroughput} estimates available bandwidth from recent segment download times and picks the highest representation bitrate safely below that estimate. By contrast, \texttt{abrBola} implements the Buffer Occupancy based Lyapunov Algorithm (BOLA)~\cite{bola}, which maps current buffer occupancy directly to a target quality rung by solving a utility-maximization problem that trades bitrate utility against stall risk, avoiding direct reliance on noisy throughput samples. Finally, \texttt{abrDynamic} acts as a hybrid controller: when playback buffer occupancy is low (such as during initial startup or after congestion drains the buffer), it relies on throughput estimation for agility, and once the buffer grows past a safe threshold, it hands control over to BOLA.
+
+To record player decisions unobtrusively, JavaScript instrumentation in \texttt{index.html} samples player state once per second, recording wall-clock time (\texttt{t}), selected video bitrate (\texttt{bitrate\_kbps}), estimated average throughput (\texttt{throughput\_kbps}), and current video buffer length (\texttt{buffer\_s}). Event listeners bound to \texttt{BUFFER\_EMPTY} and \texttt{QUALITY\_CHANGE\_RENDERED} append immediate \texttt{stall} and \texttt{switch} markers to the CSV log, which is exported as \texttt{player\_log.csv} at the conclusion of each run.
+
+\subsection{Controlled Network Emulation and Post-Processing}
+Because both \texttt{nginx} and the browser run on the same Linux host over the loopback interface (\texttt{lo}), unthrottled transfers would occur at multi-gigabit memory speeds and permanently lock every algorithm onto the 3,000~kbit/s representation. To emulate realistic bottleneck links reproducibly, we configure Linux Traffic Control (\texttt{tc}) with a Hierarchical Token Bucket (HTB) queueing discipline on \texttt{lo}. Unmatched loopback traffic defaults to an unrestricted 1~Gbit/s class (\texttt{1:10}), while an IPv4 \texttt{u32} packet filter matches packets originating from source port~8080 (\texttt{sport 8080})---isolating the server-to-player media stream---and directs them through a rate-capped class (\texttt{1:20}).
+
+During each experiment, an automated shell script (\texttt{bw\_schedule.sh}) updates the rate and ceiling of class \texttt{1:20} every 40 seconds across five phases totaling 200 seconds, recording each transition timestamp in \texttt{bw\_log.csv}. Table~\ref{tab:bandwidth-schedule} details the imposed bandwidth profile.
+
+\begin{table}[H]
+  \centering
+  \caption{Five-phase bandwidth schedule enforced on loopback port~8080 via \texttt{tc} HTB.}
+  \label{tab:bandwidth-schedule}
+  \vspace{0.3em}
+  {\small
+  \begin{tabular}{@{}cccp{7.8cm}@{}}
+    \hline
+    \textbf{Phase} & \textbf{Window (s)} & \textbf{Cap (kbit/s)} & \textbf{Experimental Purpose} \\
+    \hline
+    1 & 0 -- 40    & 4000 & Ample capacity above top rung (3,000~kbit/s + audio) \\
+    2 & 40 -- 80   & 1000 & Moderate drop forcing down-switch below 1,500~kbit/s \\
+    3 & 80 -- 120  & 400  & Severe bottleneck forcing lowest rung (300~kbit/s) \\
+    4 & 120 -- 160 & 2000 & Partial recovery enabling 800--1,500~kbit/s rungs \\
+    5 & 160 -- 200 & 4000 & Full recovery back to initial link capacity \\
+    \hline
+  \end{tabular}
+  }
+\end{table}
+
+Each trial begins in a fresh browser session with \texttt{tc} initialized to 4,000~kbit/s so that all strategies experience identical cold-start buffering conditions. Because both browser telemetry and \texttt{bw\_schedule.sh} read from the same system clock, two Python post-processing scripts (\texttt{plot.py} and \texttt{summary.py}) align the CSV logs directly against the schedule start time $t_0$, plotting step trajectories of capacity versus selected bitrate alongside buffer occupancy and aggregating summary QoE statistics.
+
+\subsection{CDN-Style Edge Caching Architecture}
+To examine how Content Delivery Networks interact with MPEG-DASH, a second \texttt{nginx} virtual server is configured on port~8081 (\texttt{cdn.conf}) as a caching reverse proxy forwarding upstream requests to the origin server at \texttt{127.0.0.1:8080}. Using \texttt{proxy\_cache}, 200-OK responses from the origin are stored in a local disk cache (\texttt{/var/cache/nginx/dash}) for ten minutes, and an \texttt{X-Cache-Status} header exposes whether each response was a cache \texttt{MISS} or \texttt{HIT}. Streaming through port~8081 across consecutive viewings while inspecting the origin's \texttt{dash\_access.log} directly measures how HTTP segment caching shields the origin from repeated client traffic.
+
+\section{Experimental Results}
+
+\subsection{Overview of Quantitative ABR Performance}
+All three ABR strategies were evaluated under the 200-second bandwidth schedule in Table~\ref{tab:bandwidth-schedule} using identical encoded media segments and cold-start conditions. Table~\ref{tab:abr-runs} presents the aggregate QoE metrics computed across each run.
+
+\begin{table}[H]
+  \centering
+  \caption{Quantitative QoE metrics across the 200-second variable-bandwidth experiment.}
+  \label{tab:abr-runs}
+  \vspace{0.3em}
+  {\small
+  \begin{tabular}{@{}lcccc@{}}
+    \hline
+    \textbf{ABR Strategy} & \textbf{Avg Bitrate (kbps)} & \textbf{Quality Switches} & \textbf{Stall Events} & \textbf{Min Buffer (s)} \\
+    \hline
+    \texttt{abrBola}       & 1176.4 & 19 & 3 & 0.20 \\
+    \texttt{abrThroughput} & 1170.8 & 13 & 4 & 0.03 \\
+    \texttt{abrDynamic}    & 1408.5 & 20 & 8 & 0.14 \\
+    \hline
+  \end{tabular}
+  }
+\end{table}
+
+At a high level, Table~\ref{tab:abr-runs} shows a clear separation of priorities among the three controllers. \texttt{abrBola} and \texttt{abrThroughput} achieved nearly identical average bitrates (1,176.4~kbit/s and 1,170.8~kbit/s, respectively), but arrived there differently: \texttt{abrBola} yielded the fewest rebuffering stalls (3) and preserved the highest minimum buffer floor (0.20~s), whereas \texttt{abrThroughput} executed the fewest quality switches (13) at the expense of deeper buffer depletion (0.03~s). Meanwhile, \texttt{abrDynamic} achieved a substantially higher average bitrate (1,408.5~kbit/s, nearly 20\% above the other two), yet suffered twice as many stalls (8) and the highest switching count (20). Examining each strategy's time-series trajectory reveals how these aggregate differences arise phase by phase.
+
+\subsection{Buffer-Based Adaptation (\texttt{abrBola})}
+Figure~\ref{fig:bola-plot} illustrates the bitrate adaptation and buffer trajectory of \texttt{abrBola}. During Phase~1 (0--40~s, 4,000~kbit/s cap), the player begins with a small cold-start buffer (approximately 4~s) and briefly probes between 800, 1,500, and 3,000~kbit/s over the first 17 seconds while accumulating buffer occupancy. Once the buffer climbs steadily from 4~s toward 16.6~s, BOLA settles stably on the 1,500~kbit/s representation and steps up to 3,000~kbit/s near the end of Phase~1 without a single startup stall.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.88\textwidth]{dash/results/abrBola_run2/plot.png}
+  \caption{Imposed \texttt{tc} bandwidth cap versus chosen video bitrate (top) and playback buffer occupancy with red stall markers (bottom) for \texttt{abrBola}.}
+  \label{fig:bola-plot}
+\end{figure}
+
+When network capacity drops sharply from 4,000 to 1,000~kbit/s at $t = 40$~s (Phase~2), the 14.6~s buffer accumulated during Phase~1 initially absorbs the mismatch, allowing playback to continue uninterrupted for over 12 seconds before draining. As the buffer approaches empty, two brief stalls occur at $t = 52.8$~s and $t = 64.8$~s while BOLA steps down through 800~kbit/s to 300~kbit/s, rebuilding its buffer back to roughly 13.7~s before Phase~3 begins. Throughout the severe 400~kbit/s bottleneck of Phase~3 (80--120~s), \texttt{abrBola} remains locked cleanly onto the 300~kbit/s rung with zero quality switches; because 300~kbit/s video plus 128~kbit/s audio slightly exceeds the 400~kbit/s cap, the buffer drains gradually over the entire 40-second window, resulting in just one late stall at $t = 116.8$~s right before bandwidth recovers. In Phases~4 and~5 (120--200~s), as capacity rises to 2,000 and 4,000~kbit/s, BOLA rebuilds its buffer to 8--15~s and climbs back to 1,500~kbit/s ($t = 133$~s) and finally 3,000~kbit/s ($t = 193$~s) with zero recovery stalls.
+
+\subsection{Throughput-Based Adaptation (\texttt{abrThroughput})}
+Figure~\ref{fig:throughput-plot} shows the corresponding trajectory for \texttt{abrThroughput}. During Phase~1 (0--40~s), throughput estimation holds the stream steadily at 1,500~kbit/s while the playback buffer grows smoothly to 16.7~s, prompting an upgrade to the 3,000~kbit/s rung at $t = 37.6$~s---just 2.4 seconds before the first bandwidth drop.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.88\textwidth]{dash/results/abrThroughput_run2/plot.png}
+  \caption{Imposed \texttt{tc} bandwidth cap versus chosen video bitrate (top) and playback buffer occupancy with red stall markers (bottom) for \texttt{abrThroughput}.}
+  \label{fig:throughput-plot}
+\end{figure}
+
+That ill-timed upgrade exposes a classic vulnerability of pure throughput-based adaptation. When the cap drops to 1,000~kbit/s at $t = 40$~s, an in-flight 3,000~kbit/s segment takes roughly three times longer than real time to finish downloading, collapsing the buffer to 0.03~s and triggering a cluster of four consecutive stalls between $t = 45.3$~s and $t = 57.6$~s as the player attempts 800~kbit/s before finally dropping to 300~kbit/s at $t = 61.9$~s. Once stabilized at 300~kbit/s, however, \texttt{abrThroughput} traverses the entire 400~kbit/s bottleneck of Phase~3 (80--120~s) without a single stall, maintaining a buffer between 2.1~s and 12.9~s. When bandwidth recovers to 2,000~kbit/s in Phase~4 and 4,000~kbit/s in Phase~5, the smoothed throughput estimator steps up conservatively---reaching 1,500~kbit/s at $t = 141.8$~s, dipping briefly to 800~kbit/s, and returning to 1,500~kbit/s at $t = 181.9$~s---yielding the most stable visual experience in terms of total switches (13), though never reclaiming the 3,000~kbit/s rung before $t = 200$~s.
+
+\subsection{Hybrid Adaptation (\texttt{abrDynamic})}
+Figure~\ref{fig:dynamic-plot} depicts the behavior of the hybrid \texttt{abrDynamic} strategy. Because \texttt{abrDynamic} operates in throughput mode whenever the buffer is small, it immediately attempts the 3,000~kbit/s representation during cold start, incurring a brief startup stall at $t = 3.1$~s before settling at 1,500~kbit/s to build a 16.7~s buffer and jumping back to 3,000~kbit/s at $t = 39.5$~s.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.88\textwidth]{dash/results/abrDynamic_run2/plot.png}
+  \caption{Imposed \texttt{tc} bandwidth cap versus chosen video bitrate (top) and playback buffer occupancy with red stall markers (bottom) for \texttt{abrDynamic}.}
+  \label{fig:dynamic-plot}
+\end{figure}
+
+Like \texttt{abrThroughput}, \texttt{abrDynamic} enters Phase~2 (1,000~kbit/s cap) right after switching to 3,000~kbit/s. As its buffer drains below the BOLA handoff threshold, the controller drops to 1,500~kbit/s ($t = 44.2$~s) and then oscillates around 800~kbit/s while the buffer hovers near zero, producing five stalls between $t = 47.2$~s and $t = 68.7$~s before stepping down to 300~kbit/s at $t = 76.9$~s. During Phase~3 (400~kbit/s), it holds 300~kbit/s steadily and experiences one late stall at $t = 112.8$~s as combined video-plus-audio demand slightly outpaces the 400~kbit/s cap. Where \texttt{abrDynamic} distinguishes itself is during recovery: in Phase~4 (2,000~kbit/s) it climbs rapidly to 1,500~kbit/s by $t = 137.5$~s, and in Phase~5 (4,000~kbit/s) it locks back onto the full 3,000~kbit/s 1080p stream at $t = 177.0$~s and sustains it for the remainder of the run (averaging 2,283~kbit/s in Phase~5 alone). This aggressive upward recovery explains why \texttt{abrDynamic} achieved the highest overall bitrate (1,408.5~kbit/s), albeit with the highest stall and switch counts.
+
+\subsection{CDN Caching Proxy Evaluation}
+To evaluate HTTP edge caching independently of loopback shaping, \texttt{tc} rules were cleared and the \texttt{nginx} reverse proxy on port~8081 (\texttt{cdn.conf}) was tested in front of the port~8080 origin (\texttt{dash.conf}). A preliminary header check using \texttt{curl -sI http://localhost:8081/video/manifest.mpd} returned \texttt{X-Cache-Status: MISS} on the initial request and \texttt{X-Cache-Status: HIT} on the immediate repeat request, verifying that the \texttt{dashcache} zone stored and served upstream objects properly.
+
+Next, the origin access log (\texttt{/var/log/nginx/dash\_access.log}) was truncated to zero bytes, and the stream was played twice via \texttt{http://127.0.0.1:8081/index.html}. On the second viewing, a fresh browser session with local browser caching disabled was used so that every segment request had to traverse the port~8081 \texttt{nginx} proxy rather than being satisfied from browser memory. Table~\ref{tab:cdn-results} summarizes the resulting origin server segment traffic.
+
+\begin{table}[H]
+  \centering
+  \caption{Origin server (\texttt{:8080}) \texttt{.m4s} segment requests across consecutive viewings through the CDN caching proxy (\texttt{:8081}).}
+  \label{tab:cdn-results}
+  \vspace{0.3em}
+  {\small
+  \begin{tabular}{@{}lccc@{}}
+    \hline
+    \textbf{Playback Session} & \textbf{Cumulative Requests} & \textbf{New Requests} & \textbf{Origin Offload} \\
+    \hline
+    1st viewing (cold proxy cache) & 22 & 22 & --- \\
+    2nd viewing (warm proxy cache) & 30 & 8  & 63.6\% reduction \\
+    \hline
+  \end{tabular}
+  }
+\end{table}
+
+During the first viewing, all 22 requested \texttt{.m4s} media chunks missed the empty proxy cache and were fetched from the port~8080 origin. During the second viewing, total cumulative origin requests increased only from 22 to 30---meaning just 8 new segment requests reached the origin, representing a 63.6\% reduction in origin segment load. Those 8 misses occurred only for uncached chunks (either because the second viewing played slightly past the stopping point of the first viewing or because initial startup selected a different representation rung for the earliest chunks). Every segment that had already been requested during the first viewing was delivered directly from the port~8081 disk cache (\texttt{X-Cache-Status: HIT}) with zero additional load on the origin server.
+
+\section{Discussion}
+
+\subsection{Algorithmic Trade-offs Across Network Regimes}
+Comparing Figures~\ref{fig:bola-plot}--\ref{fig:dynamic-plot} alongside Table~\ref{tab:abr-runs} demonstrates that no single ABR algorithm dominates every QoE metric simultaneously; instead, each controller embodies a distinct engineering trade-off:
+\begin{itemize}
+  \item \textbf{Stall Resilience versus Upward Agility:} \texttt{abrBola} provided the best protection against playback interruptions (3 stalls, 0.20~s minimum buffer). Because BOLA ties bitrate selection directly to buffer occupancy~\cite{bola}, it refuses to stay on high-bitrate representations once the buffer drops into its lower regime and waits until a healthy cushion is restored before stepping back up to 3,000~kbit/s ($t = 193$~s). Conversely, \texttt{abrDynamic} reclaimed 3,000~kbit/s sixteen seconds earlier ($t = 177$~s) and delivered nearly 20\% higher average bitrate (1,408.5 vs.\ 1,176.4~kbit/s), but its willingness to request higher rungs at modest buffer levels left it vulnerable when Phase~2 suddenly cut capacity by 75\%.
+  \item \textbf{Vulnerability at Abrupt Bandwidth Drops:} Both \texttt{abrThroughput} and \texttt{abrDynamic} upgraded to 3,000~kbit/s near the end of Phase~1 ($t \approx 38$--$39.5$~s) right before the 1,000~kbit/s drop at $t = 40$~s. Because MPEG-DASH downloads segments sequentially over HTTP, a 4-second chunk at 3,000~kbit/s (roughly 1.5~MB) already in flight suddenly required about 12 seconds to finish arriving under the 1,000~kbit/s cap, draining nearly the entire buffer before the player had an opportunity to request a lower quality at the next segment boundary. This explains why nearly all stalls across all three runs clustered in early Phase~2 (45--69~s) and late Phase~3 (112--117~s, where 300~kbit/s video plus 128~kbit/s audio slightly exceeded the 400~kbit/s cap).
+  \item \textbf{Practical Deployment Choice:} For long-form video-on-demand (VoD) where uninterrupted continuity is paramount, buffer-driven control (\texttt{abrBola}) offers the safest viewer experience. When maximizing visual resolution during fast bandwidth recoveries is prioritized---and brief startup or transition stalls are acceptable---\texttt{abrDynamic} utilizes recovering link capacity most effectively, while \texttt{abrThroughput} offers conservative switching stability once steady state is reached.
+\end{itemize}
+
+\subsection{Role of CDNs in Real-World DASH Deployments}
+Our port~8081 caching proxy experiment captures in miniature why HTTP adaptive streaming replaced legacy stateful streaming servers (such as RTMP or RTSP) at Internet scale~\cite{kurose}. Because every DASH segment is an ordinary, immutable HTTP resource identified by a unique URL (e.g., \texttt{chunk-stream3-00001.m4s}), standard web caches require no media-specific logic to store and serve streams. While a single repeat viewer on our testbed already reduced origin segment hits by 63.6\%, in a production CDN serving thousands of concurrent viewers watching a popular broadcast or VoD title, the first viewer in a region populates the edge cache and subsequent viewers achieve near-100\% cache hit rates. In addition to shielding the origin infrastructure, serving segments from a nearby edge node dramatically lowers round-trip latency (RTT) and stabilizes TCP throughput, which directly helps client-side ABR algorithms achieve higher steady-state bitrates with fewer stalls.
+
+\subsection{Experimental Limitations}
+While running the entire pipeline over Linux loopback provides clean isolation and repeatability, several limitations separate this setup from production Internet streaming:
+\begin{enumerate}
+  \item \textbf{Absence of Propagation Delay and Packet Loss:} Loopback traffic experiences sub-millisecond RTT and zero random packet loss. Over real wide-area or wireless networks, higher RTT slows TCP congestion window growth on each HTTP segment request, and packet loss introduces throughput jitter that further challenges throughput-based estimators.
+  \item \textbf{Step-Function Bandwidth Profile:} The 40-second step changes in \texttt{bw\_schedule.sh} test sharp regime transitions cleanly, whereas real cellular and Wi-Fi links also exhibit continuous sub-second fluctuations and competing cross-traffic bursts.
+  \item \textbf{Single Content Sequence and Trial Scope:} All measurements used one encoded video sequence with 4-second segments. Shorter segments (e.g., 2~s) would allow faster downward reaction during sudden drops at the cost of higher HTTP request overhead, and averaging across multiple trials and diverse video motion profiles would further quantify run-to-run statistical variance.
+\end{enumerate}
+
+\section{Conclusion}
+In this project, we implemented and evaluated an end-to-end MPEG-DASH adaptive video streaming system combining multi-bitrate FFmpeg encoding, \texttt{nginx} HTTP delivery, \texttt{dash.js} client instrumentation, Linux \texttt{tc} HTB bandwidth shaping, and Python analysis tools. Testing three ABR algorithms across a five-phase, 200-second bandwidth schedule demonstrated clear behavioral trade-offs: \texttt{abrBola} achieved the strongest stall resilience (3 stalls, 0.20~s minimum buffer) by governing quality selection through buffer occupancy; \texttt{abrThroughput} minimized quality oscillations (13 switches) once stabilized; and \texttt{abrDynamic} delivered the highest average visual bitrate (1,408.5~kbit/s) through rapid upward recovery at the cost of increased switching (20) and rebuffering (8 stalls) during abrupt capacity drops. Finally, deploying an \texttt{nginx} caching reverse proxy reduced origin segment requests by 63.6\% on a second viewing, confirming how MPEG-DASH's plain-HTTP segment architecture leverages CDN edge caching for scalable video delivery.
+
+\begin{thebibliography}{9}
+\bibitem{kurose} J.~F.~Kurose and K.~W.~Ross, \textit{Computer Networking: A Top-Down Approach}, 8th ed., Section~2.6, Pearson, 2021.
+\bibitem{dash} ISO/IEC 23009-1, \textit{Information technology --- Dynamic adaptive streaming over HTTP (DASH) --- Part~1: Media presentation description and segment formats}.
+\bibitem{bola} K.~Spiteri, R.~Urgaonkar, and R.~K.~Sitaraman, ``BOLA: Near-Optimal Bitrate Adaptation for Online Videos,'' in \textit{Proc.\ IEEE INFOCOM}, 2016.
+\bibitem{dashjs} DASH Industry Forum, \textit{dash.js Reference Client Documentation}, \url{https://dashif.org/dash.js/}.
+\bibitem{ffmpeg} FFmpeg Developers, \textit{FFmpeg Documentation}, \url{https://ffmpeg.org/documentation.html}.
+\end{thebibliography}
+
+\end{document}

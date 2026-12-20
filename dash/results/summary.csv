@@ -1,0 +1,8 @@
+run,strategy,avg_bitrate_kbps,switches,stall_events,min_buffer_s
+abrBola_run1,abrBola,1985.8,6,0,1.05
+abrBola_run2,abrBola,1176.4,19,3,0.2
+abrDynamic_run1,abrDynamic,1065.8,4,5,0.13
+abrDynamic_run2,abrDynamic,1408.5,20,8,0.14
+abrDynamic_run3,abrDynamic,1187.4,18,2,0.28
+abrThroughput_run1,abrThroughput,1638.7,14,5,0.13
+abrThroughput_run2,abrThroughput,1170.8,13,4,0.03
