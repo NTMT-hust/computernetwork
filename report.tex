@@ -28,7 +28,7 @@
 \newcommand{\memberone}{Nguyen Tran Minh Tri}
 \newcommand{\memberoneid}{202400116}
 \newcommand{\membertwo}{Nguyen Quy Duong}
-\newcommand{\membertwoid}{[Student 2 ID]}
+\newcommand{\membertwoid}{202416683}
 \newcommand{\supervisor}{Tran Hoang Hai \& Dinh Thi Ha Ly}
 % ========================================
 
@@ -64,6 +64,9 @@
   \vspace{0.5cm}
 
   \textbf{Supervisor:} \supervisor
+
+  \vspace{0.3cm}
+  \textbf{Source Code:} \url{https://github.com/NTMT-hust/computernetwork}
   \vfill
   {\large \today\par}
 \end{titlepage}
@@ -271,5 +274,84 @@ In this project, we implemented and evaluated an end-to-end MPEG-DASH adaptive v
 \bibitem{dashjs} DASH Industry Forum, \textit{dash.js Reference Client Documentation}, \url{https://dashif.org/dash.js/}.
 \bibitem{ffmpeg} FFmpeg Developers, \textit{FFmpeg Documentation}, \url{https://ffmpeg.org/documentation.html}.
 \end{thebibliography}
+
+\newpage
+\appendix
+\section{System Demonstration and Reproduction Guide}
+The complete source code, scripts, raw CSV logs, and plots for this project are available in our GitHub repository at \url{https://github.com/NTMT-hust/computernetwork}. This appendix documents the step-by-step procedure for demonstrating and reproducing both the client-side ABR experiments and the CDN edge-caching test from the standalone \texttt{dash/} project directory on Ubuntu/Debian Linux.
+
+\subsection{Adaptive Bitrate Streaming Demonstration}
+\begin{enumerate}
+  \item \textbf{Start the HTTP media server:} Open a regular Linux terminal in the \texttt{dash/} directory and launch the standalone HTTP server on port~8000 (which serves \texttt{index.html}, \texttt{video/manifest.mpd}, and all \texttt{.m4s} segments with MPEG-DASH MIME types):
+{\small
+\begin{verbatim}
+cd dash
+python3 server.py
+\end{verbatim}
+}
+
+  \item \textbf{Configure loopback bandwidth shaping:} In a second terminal inside \texttt{dash/}, attach the \texttt{tc} HTB queueing discipline to \texttt{lo} and filter IPv4 server-to-player traffic leaving source port~8000 into the rate-limited class \texttt{1:20} (initialized to 4,000~kbit/s):
+{\small
+\begin{verbatim}
+sudo tc qdisc del dev lo root 2>/dev/null || true
+sudo tc qdisc add dev lo root handle 1: htb default 10
+sudo tc class add dev lo parent 1: classid 1:10 htb rate 1gbit
+sudo tc class add dev lo parent 1: classid 1:20 \
+     htb rate 4000kbit ceil 4000kbit
+sudo tc filter add dev lo protocol ip parent 1: prio 1 \
+     u32 match ip sport 8000 0xffff flowid 1:20
+\end{verbatim}
+}
+
+  \item \textbf{Launch the player and run the bandwidth schedule:} Open an incognito browser tab at \texttt{http://127.0.0.1:8000/index.html} with browser caching disabled in Developer Tools (\textit{Network $\rightarrow$ Disable cache}). Select the target ABR strategy (\texttt{Dynamic}, \texttt{Throughput}, or \texttt{BOLA}), allow playback to stabilize for roughly 10~seconds, and start the 200-second bandwidth schedule in the second terminal:
+{\small
+\begin{verbatim}
+./bw_schedule.sh
+\end{verbatim}
+}
+  (For an interactive live demonstration, bandwidth can also be dropped manually on the fly---for example, \texttt{rate 400kbit ceil 400kbit}---to observe immediate downward switching to \texttt{chunk-stream0-*.m4s} in the browser's Network tab.)
+
+  \item \textbf{Export logs, generate plots, and clean up:} Once the schedule finishes, click \textbf{Download player log} in the browser, move both CSV logs into a dedicated run folder, generate the two-panel figure and summary table, and remove the \texttt{tc} rule:
+{\small
+\begin{verbatim}
+mkdir -p results/abrDynamic_demo
+mv ~/Downloads/player_log.csv results/abrDynamic_demo/player_log.csv
+cp bw_log.csv results/abrDynamic_demo/bw_log.csv
+python3 plot.py results/abrDynamic_demo
+python3 summary.py
+sudo tc qdisc del dev lo root
+\end{verbatim}
+}
+\end{enumerate}
+
+\subsection{CDN Edge Caching Proxy Demonstration}
+\begin{enumerate}
+  \item \textbf{Prepare a clean origin and cold edge cache:} With \texttt{nginx} configured to host the origin server on port~8080 (\texttt{/etc/nginx/conf.d/dash.conf}) and the caching reverse proxy on port~8081 (\texttt{/etc/nginx/conf.d/cdn.conf}), clear any active \texttt{tc} rules, empty the disk cache, and reset the origin access log:
+{\small
+\begin{verbatim}
+sudo tc qdisc del dev lo root 2>/dev/null || true
+sudo fuser -k 8080/tcp 2>/dev/null || true
+sudo rm -rf /var/cache/nginx/dash/*
+sudo truncate -s 0 /var/log/nginx/dash_access.log
+sudo systemctl restart nginx
+\end{verbatim}
+}
+
+  \item \textbf{Verify cache \texttt{MISS} to \texttt{HIT} header transition:} Request the manifest twice through the port~8081 proxy and inspect the \texttt{X-Cache-Status} header (returning \texttt{MISS} on the first request and \texttt{HIT} on the second):
+{\small
+\begin{verbatim}
+curl -sI http://127.0.0.1:8081/video/manifest.mpd | grep -i x-cache
+curl -sI http://127.0.0.1:8081/video/manifest.mpd | grep -i x-cache
+\end{verbatim}
+}
+
+  \item \textbf{Compare origin load across two consecutive viewings:} Open \texttt{http://127.0.0.1:8081/index.html} in an incognito browser tab with local browser cache disabled so every request reaches the \texttt{:8081} proxy. Play a segment of the video, count the origin \texttt{.m4s} requests, then reload the page to play the same portion a second time and re-count:
+{\small
+\begin{verbatim}
+grep -c m4s /var/log/nginx/dash_access.log
+\end{verbatim}
+}
+  On the second viewing, previously watched segments return \texttt{X-Cache-Status: HIT} from port~8081 without generating duplicate \texttt{.m4s} entries in the origin log.
+\end{enumerate}
 
 \end{document}
